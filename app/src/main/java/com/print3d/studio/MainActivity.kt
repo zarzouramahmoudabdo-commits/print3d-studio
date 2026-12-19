@@ -176,8 +176,8 @@ fun App() {
   val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { u ->
     val b = bmp
     if (u != null && b != null) scope.launch(Dispatchers.Default) {
-      val mm = buildMesh(b, p, 260)
-      val d = if (fmt == "stl") mm.stl() else mm.threeMf()
+      val mm = buildMesh(b, p, 300)
+      val d = when (fmt) { "stl" -> mm.stl(); "3mfc" -> mm.threeMfColor(); "ply" -> mm.ply(); else -> mm.threeMf() }
       ctx.contentResolver.openOutputStream(u)?.use { it.write(d) }
       withContext(Dispatchers.Main) { toast(ctx, "تم الحفظ ✅") }
     }

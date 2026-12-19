@@ -275,3 +275,63 @@ fun Tris.threeMf(): ByteArray {
   }
   return bo.toByteArray()
 }
+
+fun Tris.ply(): ByteArray {
+  val idx = HashMap<Triple<Int, Int, Int>, Int>()
+  val vs = StringBuilder(); val fs = StringBuilder()
+  fun vi(o: Int): Int = idx.getOrPut(Triple(a[o].toBits(), a[o + 1].toBits(), a[o + 2].toBits())) {
+    vs.append("${a[o]} ${a[o + 1]} ${a[o + 2]}\n"); idx.size
+  }
+  val tn = n / 9
+  for (k in 0 until tn) {
+    val o = k * 9
+    val col = c[k]
+    fs.append("3 ${vi(o)} ${vi(o + 3)} ${vi(o + 6)} ${(col shr 16) and 255} ${(col shr 8) and 255} ${col and 255}\n")
+  }
+  val head = "ply\nformat ascii 1.0\nelement vertex ${idx.size}\nproperty float x\nproperty float y\nproperty float z\nelement face $tn\nproperty list uchar int vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"
+  return (head + vs + fs).toByteArray()
+}
+
+fun Tris.threeMfColor(k: Int = 8): ByteArray {
+  val tn = n / 9
+  val qc = IntArray(tn) { i ->
+    val col = c[i]
+    val r = ((col shr 16) and 255) / 64; val g = ((col shr 8) and 255) / 64; val b = (col and 255) / 64
+    ((r * 64 + 32) shl 16) or ((g * 64 + 32) shl 8) or (b * 64 + 32)
+  }
+  val cnt = HashMap<Int, Int>()
+  for (x in qc) cnt[x] = (cnt[x] ?: 0) + 1
+  val pal = cnt.entries.sortedByDescending { it.value }.take(k).map { it.key }
+  val cache = HashMap<Int, Int>()
+  fun near(x: Int): Int = cache.getOrPut(x) {
+    var best = 0; var bd = Int.MAX_VALUE
+    for ((i, pc) in pal.withIndex()) {
+      val dr = ((x shr 16) and 255) - ((pc shr 16) and 255)
+      val dg = ((x shr 8) and 255) - ((pc shr 8) and 255)
+      val db = (x and 255) - (pc and 255)
+      val d = dr * dr + dg * dg + db * db
+      if (d < bd) { bd = d; best = i }
+    }
+    best
+  }
+  val idx = HashMap<Triple<Int, Int, Int>, Int>()
+  val vs = StringBuilder(); val ts = StringBuilder()
+  fun vi(o: Int): Int = idx.getOrPut(Triple(a[o].toBits(), a[o + 1].toBits(), a[o + 2].toBits())) {
+    vs.append("<vertex x=\"${a[o]}\" y=\"${a[o + 1]}\" z=\"${a[o + 2]}\"/>"); idx.size
+  }
+  for (i in 0 until tn) {
+    val o = i * 9
+    ts.append("<triangle v1=\"${vi(o)}\" v2=\"${vi(o + 3)}\" v3=\"${vi(o + 6)}\" pid=\"2\" p1=\"${near(qc[i])}\"/>")
+  }
+  val mats = StringBuilder()
+  for ((i, pc) in pal.withIndex()) mats.append("<base name=\"color$i\" displaycolor=\"#%02X%02X%02XFF\"/>".format((pc shr 16) and 255, (pc shr 8) and 255, pc and 255))
+  val model = """<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><basematerials id="2">$mats</basematerials><object id="1" type="model"><mesh><vertices>$vs</vertices><triangles>$ts</triangles></mesh></object></resources><build><item objectid="1"/></build></model>"""
+  val types = """<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"""
+  val rels = """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"""
+  val bo = ByteArrayOutputStream()
+  ZipOutputStream(bo).use { z ->
+    fun put(nm: String, s: String) { z.putNextEntry(ZipEntry(nm)); z.write(s.toByteArray()); z.closeEntry() }
+    put("[Content_Types].xml", types); put("_rels/.rels", rels); put("3D/3dmodel.model", model)
+  }
+  return bo.toByteArray()
+}
