@@ -9,13 +9,15 @@ import java.util.zip.ZipOutputStream
 import kotlin.math.*
 
 data class Params(
-  val silhouette: Boolean = false,
-  val sizeMm: Float = 60f,
-  val thickness: Float = 3f,
+  val mode: Int = 0,
+  val sizeMm: Float = 80f,
+  val thickness: Float = 12f,
   val relief: Float = 2f,
+  val round: Float = 0.6f,
   val invert: Boolean = false,
-  val smooth: Int = 1,
-  val threshold: Float = 0.8f,
+  val smooth: Int = 2,
+  val tol: Float = 0.18f,
+  val fill: Boolean = true,
   val rot: Int = 0
 )
 
@@ -34,46 +36,160 @@ class Tris {
   }
 }
 
-fun buildMesh(src: Bitmap, p: Params, maxDim: Int): Tris {
-  val m = Matrix().apply { postRotate(p.rot * 90f) }
-  val r = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
-  val s = maxDim.toFloat() / max(r.width, r.height)
-  val w = max(2, (r.width * s).toInt()); val h = max(2, (r.height * s).toInt())
-  val b = Bitmap.createScaledBitmap(r, w, h, true)
-  val px = IntArray(w * h); b.getPixels(px, 0, w, 0, 0, w, h)
-  val v = FloatArray(w * h) { i ->
-    val c = px[i]; val al = Color.alpha(c) / 255f
-    val l = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
-    if (p.silhouette) {
-      val on = al > 0.5f && l < p.threshold
-      if (on != p.invert) 1f else 0f
-    } else if (p.invert) l else 1f - l
+fun detect(px: IntArray, w: Int, h: Int, tol: Float, invert: Boolean): BooleanArray {
+  val cs = intArrayOf(px[0], px[w - 1], px[(h - 1) * w], px[h * w - 1])
+  val transparent = cs.count { Color.alpha(it) < 128 } >= 2
+  var br = 0f; var bg = 0f; var bb = 0f
+  for (q in cs) { br += Color.red(q); bg += Color.green(q); bb += Color.blue(q) }
+  br /= 4f; bg /= 4f; bb /= 4f
+  return BooleanArray(w * h) { i ->
+    val q = px[i]
+    val f = if (transparent) Color.alpha(q) >= 128
+    else max(abs(Color.red(q) - br), max(abs(Color.green(q) - bg), abs(Color.blue(q) - bb))) / 255f > tol
+    f != invert
   }
-  if (!p.silhouette) repeat(p.smooth) {
-    val o = v.copyOf()
-    for (y in 0 until h) for (x in 0 until w) {
-      var sum = 0f; var c = 0
-      for (dy in -1..1) for (dx in -1..1) {
-        val xx = x + dx; val yy = y + dy
-        if (xx in 0 until w && yy in 0 until h) { sum += o[yy * w + xx]; c++ }
-      }
-      v[y * w + x] = sum / c
+}
+
+fun blur(v: FloatArray, w: Int, h: Int, keep: BooleanArray?) {
+  val o = v.copyOf()
+  for (y in 0 until h) for (x in 0 until w) {
+    val i = y * w + x
+    if (keep != null && !keep[i]) { v[i] = 0f; continue }
+    var sum = 0f; var n = 0
+    for (dy in -1..1) for (dx in -1..1) {
+      val xx = x + dx; val yy = y + dy
+      if (xx in 0 until w && yy in 0 until h) { sum += o[yy * w + xx]; n++ }
+    }
+    v[i] = sum / n
+  }
+}
+
+fun buildMesh(src: Bitmap, p: Params, maxDim: Int): Tris {
+  val t = Tris()
+  val m = Matrix().apply { postRotate(p.rot * 90f) }
+  var r = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+
+  if (p.mode != 2) {
+    val k0 = 96f / max(r.width, r.height)
+    val sw = max(2, (r.width * k0).toInt()); val sh = max(2, (r.height * k0).toInt())
+    val sm = Bitmap.createScaledBitmap(r, sw, sh, true)
+    val spx = IntArray(sw * sh); sm.getPixels(spx, 0, sw, 0, 0, sw, sh)
+    val f = detect(spx, sw, sh, p.tol, p.invert)
+    var x0 = sw; var x1 = -1; var y0 = sh; var y1 = -1
+    for (y in 0 until sh) for (x in 0 until sw) if (f[y * sw + x]) {
+      x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+    }
+    if (x1 >= x0 && y1 >= y0) {
+      val cx0 = max(0, x0 - 1); val cy0 = max(0, y0 - 1)
+      val cx1 = min(sw - 1, x1 + 1); val cy1 = min(sh - 1, y1 + 1)
+      val fx = r.width.toFloat() / sw; val fy = r.height.toFloat() / sh
+      val left = (cx0 * fx).toInt(); val top = (cy0 * fy).toInt()
+      val right = min(r.width, ((cx1 + 1) * fx).toInt() + 1)
+      val bottom = min(r.height, ((cy1 + 1) * fy).toInt() + 1)
+      r = Bitmap.createBitmap(r, left, top, max(1, right - left), max(1, bottom - top))
     }
   }
-  val ht = FloatArray(w * h) { i ->
-    if (p.silhouette) (if (v[i] > 0.5f) p.thickness else 0f) else p.thickness + p.relief * v[i]
+
+  val s = maxDim.toFloat() / max(r.width, r.height)
+  val iw = max(2, (r.width * s).toInt()); val ih = max(2, (r.height * s).toInt())
+  val b = Bitmap.createScaledBitmap(r, iw, ih, true)
+  val px = IntArray(iw * ih); b.getPixels(px, 0, iw, 0, 0, iw, ih)
+  val w = iw + 2; val h = ih + 2
+  val c = p.sizeMm / max(iw, ih)
+  val fg = BooleanArray(w * h)
+  val ht = FloatArray(w * h)
+
+  if (p.mode == 2) {
+    for (y in 0 until ih) for (x in 0 until iw) {
+      val q = px[y * iw + x]
+      val l = (0.299f * Color.red(q) + 0.587f * Color.green(q) + 0.114f * Color.blue(q)) / 255f
+      val al = Color.alpha(q) / 255f
+      val lum = l * al + (1f - al)
+      val i = (y + 1) * w + x + 1
+      ht[i] = if (p.invert) lum else 1f - lum
+      fg[i] = true
+    }
+    repeat(p.smooth) { blur(ht, w, h, fg) }
+    for (i in 0 until w * h) if (fg[i]) ht[i] = p.thickness + p.relief * ht[i]
+  } else {
+    val fi = detect(px, iw, ih, p.tol, p.invert)
+    for (y in 0 until ih) for (x in 0 until iw) fg[(y + 1) * w + x + 1] = fi[y * iw + x]
+    if (p.fill) {
+      val seen = BooleanArray(w * h); val st = IntArray(w * h); var sp = 0
+      fun push(i: Int) { if (!fg[i] && !seen[i]) { seen[i] = true; st[sp++] = i } }
+      for (x in 0 until w) { push(x); push((h - 1) * w + x) }
+      for (y in 0 until h) { push(y * w); push(y * w + w - 1) }
+      while (sp > 0) {
+        val i = st[--sp]; val x = i % w; val y = i / w
+        if (x > 0) push(i - 1); if (x < w - 1) push(i + 1)
+        if (y > 0) push(i - w); if (y < h - 1) push(i + w)
+      }
+      for (i in 0 until w * h) if (!fg[i] && !seen[i]) fg[i] = true
+    }
+    if (p.mode == 1) {
+      for (i in 0 until w * h) if (fg[i]) ht[i] = p.thickness
+    } else {
+      val inf = 1e9f
+      val d = FloatArray(w * h) { if (fg[it]) inf else 0f }
+      for (y in 0 until h) for (x in 0 until w) {
+        val i = y * w + x; if (d[i] == 0f) continue
+        var v = d[i]
+        if (x > 0) v = min(v, d[i - 1] + 1f)
+        if (y > 0) v = min(v, d[i - w] + 1f)
+        if (x > 0 && y > 0) v = min(v, d[i - w - 1] + 1.414f)
+        if (x < w - 1 && y > 0) v = min(v, d[i - w + 1] + 1.414f)
+        d[i] = v
+      }
+      for (y in h - 1 downTo 0) for (x in w - 1 downTo 0) {
+        val i = y * w + x; if (d[i] == 0f) continue
+        var v = d[i]
+        if (x < w - 1) v = min(v, d[i + 1] + 1f)
+        if (y < h - 1) v = min(v, d[i + w] + 1f)
+        if (x < w - 1 && y < h - 1) v = min(v, d[i + w + 1] + 1.414f)
+        if (x > 0 && y < h - 1) v = min(v, d[i + w - 1] + 1.414f)
+        d[i] = v
+      }
+      var dm = 1f
+      for (v in d) if (v < inf && v > dm) dm = v
+      val rr = max(2f, dm * p.round)
+      for (i in 0 until w * h) if (fg[i]) {
+        val dd = max(d[i] - 0.5f, 0.05f)
+        val tt = min(dd / rr, 1f); val u = 1f - tt
+        ht[i] = p.thickness * sqrt(max(0f, 1f - u * u))
+      }
+      repeat(p.smooth) { blur(ht, w, h, fg) }
+    }
   }
-  fun nh(i: Int, j: Int) = if (i in 0 until w && j in 0 until h) ht[j * w + i] else 0f
-  val t = Tris(); val c = p.sizeMm / max(w, h)
-  for (j in 0 until h) for (i in 0 until w) {
-    val z = ht[j * w + i]; if (z <= 0f) continue
-    val x = i * c; val y = (h - 1 - j) * c; val X = x + c; val Y = y + c
-    t.q(x, y, z, X, y, z, X, Y, z, x, Y, z)
-    t.q(x, Y, 0f, X, Y, 0f, X, y, 0f, x, y, 0f)
-    var n = nh(i + 1, j); if (n < z) t.q(X, y, n, X, Y, n, X, Y, z, X, y, z)
-    n = nh(i - 1, j); if (n < z) t.q(x, Y, n, x, y, n, x, y, z, x, Y, z)
-    n = nh(i, j - 1); if (n < z) t.q(X, Y, n, x, Y, n, x, Y, z, X, Y, z)
-    n = nh(i, j + 1); if (n < z) t.q(x, y, n, X, y, n, X, y, z, x, y, z)
+
+  if (p.mode == 0) {
+    fun gx(i: Int) = i * c
+    fun gy(j: Int) = (h - 1 - j) * c
+    for (j in 0 until h - 1) for (i in 0 until w - 1) {
+      val h00 = ht[j * w + i]; val h10 = ht[j * w + i + 1]
+      val h01 = ht[(j + 1) * w + i]; val h11 = ht[(j + 1) * w + i + 1]
+      if (h00 + h10 + h01 + h11 <= 0f) continue
+      val x0 = gx(i); val x1 = gx(i + 1); val yh = gy(j); val yl = gy(j + 1)
+      if (h01 + h11 + h10 > 0f) {
+        t.t(x0, yl, h01, x1, yl, h11, x1, yh, h10)
+        t.t(x0, yl, 0f, x1, yh, 0f, x1, yl, 0f)
+      }
+      if (h01 + h10 + h00 > 0f) {
+        t.t(x0, yl, h01, x1, yh, h10, x0, yh, h00)
+        t.t(x0, yl, 0f, x0, yh, 0f, x1, yh, 0f)
+      }
+    }
+  } else {
+    fun nh(i: Int, j: Int) = if (i in 0 until w && j in 0 until h) ht[j * w + i] else 0f
+    for (j in 0 until h) for (i in 0 until w) {
+      val z = ht[j * w + i]; if (z <= 0f) continue
+      val x = i * c; val y = (h - 1 - j) * c; val X = x + c; val Y = y + c
+      t.q(x, y, z, X, y, z, X, Y, z, x, Y, z)
+      t.q(x, Y, 0f, X, Y, 0f, X, y, 0f, x, y, 0f)
+      var n = nh(i + 1, j); if (n < z) t.q(X, y, n, X, Y, n, X, Y, z, X, y, z)
+      n = nh(i - 1, j); if (n < z) t.q(x, Y, n, x, y, n, x, y, z, x, Y, z)
+      n = nh(i, j - 1); if (n < z) t.q(X, Y, n, x, Y, n, x, Y, z, X, Y, z)
+      n = nh(i, j + 1); if (n < z) t.q(x, y, n, X, y, n, X, y, z, x, y, z)
+    }
   }
   return t
 }

@@ -12,7 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,8 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -49,7 +47,7 @@ fun loadBmp(ctx: Context, u: Uri): Bitmap? = runCatching {
   val b = ctx.contentResolver.openInputStream(u)!!.use {
     BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s })
   }!!
-  val k = 512f / max(b.width, b.height)
+  val k = 600f / max(b.width, b.height)
   if (k < 1f) Bitmap.createScaledBitmap(b, (b.width * k).toInt(), (b.height * k).toInt(), true) else b
 }.getOrNull()
 
@@ -61,51 +59,97 @@ fun Sl(label: String, v: Float, r: ClosedFloatingPointRange<Float>, on: (Float) 
   }
 }
 
-@Composable
-fun Preview(t: Tris, mod: Modifier) {
-  var spin by remember { mutableFloatStateOf(0.5f) }
-  var tilt by remember { mutableFloatStateOf(0.9f) }
-  val info = remember(t) {
-    var x0 = 1e9f; var x1 = -1e9f; var y0 = 1e9f; var y1 = -1e9f; var z0 = 1e9f; var z1 = -1e9f
-    for (i in 0 until t.n / 3) {
-      val o = i * 3
-      x0 = min(x0, t.a[o]); x1 = max(x1, t.a[o])
-      y0 = min(y0, t.a[o + 1]); y1 = max(y1, t.a[o + 1])
-      z0 = min(z0, t.a[o + 2]); z1 = max(z1, t.a[o + 2])
+class Geo(t: Tris) {
+  val nt = t.n / 9
+  val a = t.a
+  var cx = 0f; var cy = 0f; var cz = 0f
+  var r = 1f
+  var dx = 0f; var dy = 0f; var dz = 0f
+  val nrm = FloatArray(nt * 3)
+  val verts = FloatArray(nt * 6)
+  val cols = IntArray(nt * 3)
+  val keys = LongArray(nt)
+
+  init {
+    if (nt > 0) {
+      var x0 = 1e9f; var x1 = -1e9f; var y0 = 1e9f; var y1 = -1e9f; var z0 = 1e9f; var z1 = -1e9f
+      for (i in 0 until nt * 3) {
+        val o = i * 3
+        x0 = min(x0, a[o]); x1 = max(x1, a[o])
+        y0 = min(y0, a[o + 1]); y1 = max(y1, a[o + 1])
+        z0 = min(z0, a[o + 2]); z1 = max(z1, a[o + 2])
+      }
+      cx = (x0 + x1) / 2; cy = (y0 + y1) / 2; cz = (z0 + z1) / 2
+      dx = x1 - x0; dy = y1 - y0; dz = z1 - z0
+      r = max(0.001f, 0.5f * sqrt(dx * dx + dy * dy + dz * dz))
+      for (k in 0 until nt) {
+        val o = k * 9
+        val ux = a[o + 3] - a[o]; val uy = a[o + 4] - a[o + 1]; val uz = a[o + 5] - a[o + 2]
+        val vx = a[o + 6] - a[o]; val vy = a[o + 7] - a[o + 1]; val vz = a[o + 8] - a[o + 2]
+        val nx = uy * vz - uz * vy; val ny = uz * vx - ux * vz; val nz = ux * vy - uy * vx
+        val l = sqrt(nx * nx + ny * ny + nz * nz).let { if (it == 0f) 1f else it }
+        nrm[k * 3] = nx / l; nrm[k * 3 + 1] = ny / l; nrm[k * 3 + 2] = nz / l
+      }
     }
-    floatArrayOf((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2,
-      0.5f * sqrt((x1 - x0).pow(2) + (y1 - y0).pow(2) + (z1 - z0).pow(2)))
   }
+}
+
+@Composable
+fun Preview(geo: Geo, mod: Modifier) {
+  var spin by remember { mutableFloatStateOf(0.6f) }
+  var tilt by remember { mutableFloatStateOf(0.75f) }
+  var zoom by remember { mutableFloatStateOf(1f) }
+  val paint = remember { android.graphics.Paint().apply { isAntiAlias = false } }
+
   Canvas(mod.pointerInput(Unit) {
-    detectDragGestures { _, d -> spin += d.x * 0.01f; tilt = (tilt + d.y * 0.01f).coerceIn(-0.2f, 1.57f) }
-  }) {
-    val cs = cos(spin); val ss = sin(spin); val ct = cos(tilt); val st = sin(tilt)
-    val k = min(size.width, size.height) / 2f / max(info[3], 0.001f) * 0.9f
-    val nv = t.n / 3
-    val sx = FloatArray(nv); val sy = FloatArray(nv); val sd = FloatArray(nv)
-    for (i in 0 until nv) {
-      val x = t.a[i * 3] - info[0]; val y = t.a[i * 3 + 1] - info[1]; val z = t.a[i * 3 + 2] - info[2]
-      val x1 = x * cs - y * ss; val y1 = x * ss + y * cs
-      sx[i] = size.width / 2 + x1 * k
-      sy[i] = size.height / 2 - (z * ct + y1 * st) * k
-      sd[i] = y1 * ct - z * st
+    detectTransformGestures { _, pan, z, _ ->
+      spin += pan.x * 0.01f
+      tilt = (tilt + pan.y * 0.01f).coerceIn(0f, 1.57f)
+      zoom = (zoom * z).coerceIn(0.4f, 5f)
     }
-    val nt = nv / 3
-    val order = (0 until nt).sortedByDescending { sd[it * 3] + sd[it * 3 + 1] + sd[it * 3 + 2] }
-    val path = Path()
-    for (q in order) {
-      val i = q * 3
-      val ax = sx[i + 1] - sx[i]; val ay = sy[i + 1] - sy[i]; val ad = (sd[i + 1] - sd[i]) * k
-      val bx = sx[i + 2] - sx[i]; val by = sy[i + 2] - sy[i]; val bd = (sd[i + 2] - sd[i]) * k
-      val c1 = ay * bd - ad * by; val c2 = ad * bx - ax * bd; val c3 = ax * by - ay * bx
-      val len = sqrt(c1 * c1 + c2 * c2 + c3 * c3)
-      if (len < 1e-6f) continue
-      val l = 0.3f + 0.5f * abs(c3) / len + 0.2f * abs(c2) / len
-      val col = Color(0.30f * l * 1.4f, 0.65f * l * 1.4f, l)
-      path.reset()
-      path.moveTo(sx[i], sy[i]); path.lineTo(sx[i + 1], sy[i + 1]); path.lineTo(sx[i + 2], sy[i + 2]); path.close()
-      drawPath(path, col)
-      drawPath(path, col, style = Stroke(1f))
+  }) {
+    val ss = sin(spin); val cs = cos(spin); val st = sin(tilt); val ct = cos(tilt)
+    val k = min(size.width, size.height) / 2f / geo.r * 0.85f * zoom
+    val a = geo.a
+    var m = 0
+    for (q in 0 until geo.nt) {
+      val nx = geo.nrm[q * 3]; val ny = geo.nrm[q * 3 + 1]; val nz = geo.nrm[q * 3 + 2]
+      val ny1 = nx * ss + ny * cs
+      val vc = -ny1 * ct + nz * st
+      if (vc <= 0f) continue
+      val o = q * 9
+      val gx = (a[o] + a[o + 3] + a[o + 6]) / 3f - geo.cx
+      val gy = (a[o + 1] + a[o + 4] + a[o + 7]) / 3f - geo.cy
+      val gz = (a[o + 2] + a[o + 5] + a[o + 8]) / 3f - geo.cz
+      val depth = (gx * ss + gy * cs) * ct - gz * st
+      val kq = ((depth / geo.r + 3f) * 1000000f).toInt()
+      geo.keys[m++] = ((6000000 - kq).toLong() shl 32) or q.toLong()
+    }
+    java.util.Arrays.sort(geo.keys, 0, m)
+    var vi = 0; var ci = 0
+    for (n in 0 until m) {
+      val q = (geo.keys[n] and 0xffffffffL).toInt()
+      val nx = geo.nrm[q * 3]; val ny = geo.nrm[q * 3 + 1]; val nz = geo.nrm[q * 3 + 2]
+      val nx1 = nx * cs - ny * ss; val ny1 = nx * ss + ny * cs
+      val vu = nz * ct + ny1 * st
+      val vc = -ny1 * ct + nz * st
+      val lam = max(0f, nx1 * -0.35f + vu * 0.5f + vc * 0.79f)
+      val li = 0.28f + 0.72f * lam
+      val col = android.graphics.Color.rgb(
+        min(255, (250 * li).toInt()), min(255, (195 * li).toInt()), min(255, (70 * li).toInt()))
+      for (e in 0 until 3) {
+        val o = q * 9 + e * 3
+        val x = a[o] - geo.cx; val y = a[o + 1] - geo.cy; val z = a[o + 2] - geo.cz
+        val x1 = x * cs - y * ss; val y1 = x * ss + y * cs
+        geo.verts[vi++] = size.width / 2f + x1 * k
+        geo.verts[vi++] = size.height / 2f - (z * ct + y1 * st) * k
+        geo.cols[ci++] = col
+      }
+    }
+    if (vi > 0) {
+      drawContext.canvas.nativeCanvas.drawVertices(
+        android.graphics.Canvas.VertexMode.TRIANGLES, vi, geo.verts, 0,
+        null, 0, geo.cols, 0, null, 0, 0, paint)
     }
   }
 }
@@ -127,8 +171,8 @@ fun App() {
   val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { u ->
     val b = bmp
     if (u != null && b != null) scope.launch(Dispatchers.Default) {
-      val m = buildMesh(b, p, 200)
-      val d = if (fmt == "stl") m.stl() else m.threeMf()
+      val mm = buildMesh(b, p, 220)
+      val d = if (fmt == "stl") mm.stl() else mm.threeMf()
       ctx.contentResolver.openOutputStream(u)?.use { it.write(d) }
       withContext(Dispatchers.Main) { toast(ctx, "تم الحفظ ✅") }
     }
@@ -157,23 +201,30 @@ fun App() {
       verticalArrangement = Arrangement.spacedBy(10.dp)) {
       if (prog >= 0f) LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
       Button(onClick = { pick.launch("image/*") }, Modifier.fillMaxWidth()) { Text("📷 اختر صورة") }
-      val m = remember(bmp, p) { bmp?.let { buildMesh(it, p, 40) } }
-      if (m != null) {
-        Preview(m, Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111418)))
+      val m = remember(bmp, p) { bmp?.let { buildMesh(it, p, 72) } }
+      val g = remember(m) { if (m != null && m.n >= 9) Geo(m) else null }
+      if (bmp != null) {
+        if (g != null) {
+          Preview(g, Modifier.fillMaxWidth().height(360.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111418)))
+          Text("المقاس: ${"%.0f".format(g.dx)} × ${"%.0f".format(g.dy)} × ${"%.0f".format(g.dz)} مم  •  لف بإصبع، كبّر بإصبعين")
+        } else {
+          Text("مفيش شكل واضح. جرّب تغيّر حساسية الخلفية أو تضغط عكس.")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          FilterChip(!p.silhouette, { p = p.copy(silhouette = false) }, { Text("Lithophane") })
-          FilterChip(p.silhouette, { p = p.copy(silhouette = true) }, { Text("Silhouette") })
+          FilterChip(p.mode == 0, { p = p.copy(mode = 0, thickness = 12f) }, { Text("منفوخ 3D") })
+          FilterChip(p.mode == 1, { p = p.copy(mode = 1, thickness = 3f) }, { Text("Silhouette") })
+          FilterChip(p.mode == 2, { p = p.copy(mode = 2, thickness = 1.2f) }, { Text("Litho") })
         }
         Sl("الحجم (مم)", p.sizeMm, 20f..200f) { p = p.copy(sizeMm = it) }
-        Sl(if (p.silhouette) "السمك (مم)" else "سمك القاعدة (مم)", p.thickness, 0.6f..20f) { p = p.copy(thickness = it) }
-        if (!p.silhouette) {
-          Sl("عمق التفاصيل (مم)", p.relief, 0.5f..8f) { p = p.copy(relief = it) }
-          Sl("تنعيم", p.smooth.toFloat(), 0f..4f) { p = p.copy(smooth = it.roundToInt()) }
-        } else {
-          Sl("الحد (Threshold)", p.threshold, 0.1f..0.95f) { p = p.copy(threshold = it) }
-        }
+        Sl(when (p.mode) { 0 -> "ارتفاع التجسيم (مم)"; 1 -> "السمك (مم)"; else -> "سمك القاعدة (مم)" },
+          p.thickness, 0.6f..40f) { p = p.copy(thickness = it) }
+        if (p.mode == 0) Sl("الاستدارة", p.round, 0.1f..1f) { p = p.copy(round = it) }
+        if (p.mode == 2) Sl("عمق التفاصيل (مم)", p.relief, 0.5f..8f) { p = p.copy(relief = it) }
+        if (p.mode != 1) Sl("تنعيم", p.smooth.toFloat(), 0f..5f) { p = p.copy(smooth = it.roundToInt()) }
+        if (p.mode != 2) Sl("حساسية الخلفية", p.tol, 0.02f..0.6f) { p = p.copy(tol = it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilterChip(p.invert, { p = p.copy(invert = !p.invert) }, { Text("عكس") })
+          if (p.mode != 2) FilterChip(p.fill, { p = p.copy(fill = !p.fill) }, { Text("ملء الفجوات") })
           OutlinedButton(onClick = { p = p.copy(rot = (p.rot + 1) % 4) }) { Text("🔄 تدوير") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
