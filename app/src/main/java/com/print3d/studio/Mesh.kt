@@ -18,17 +18,23 @@ data class Params(
   val smooth: Int = 2,
   val tol: Float = 0.18f,
   val fill: Boolean = true,
-  val rot: Int = 0
+  val rot: Int = 0,
+  val detail: Float = 1.5f,
+  val edge: Float = 1.0f
 )
 
 class Tris {
   var a = FloatArray(1 shl 16); var n = 0
+  var c = IntArray(1 shl 13); var cn = 0
+  var cur = 0xFFE0B040.toInt()
   fun v(x: Float, y: Float, z: Float) {
     if (n + 3 > a.size) a = a.copyOf(a.size * 2)
     a[n++] = x; a[n++] = y; a[n++] = z
   }
   fun t(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float, cx: Float, cy: Float, cz: Float) {
     v(ax, ay, az); v(bx, by, bz); v(cx, cy, cz)
+    if (cn >= c.size) c = c.copyOf(c.size * 2)
+    c[cn++] = cur
   }
   fun q(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float,
         cx: Float, cy: Float, cz: Float, dx: Float, dy: Float, dz: Float) {
@@ -62,6 +68,12 @@ fun blur(v: FloatArray, w: Int, h: Int, keep: BooleanArray?) {
     }
     v[i] = sum / n
   }
+}
+
+fun lumOf(q: Int): Float {
+  val al = Color.alpha(q) / 255f
+  val l = (0.299f * Color.red(q) + 0.587f * Color.green(q) + 0.114f * Color.blue(q)) / 255f
+  return l * al + (1f - al)
 }
 
 fun buildMesh(src: Bitmap, p: Params, maxDim: Int): Tris {
@@ -99,12 +111,18 @@ fun buildMesh(src: Bitmap, p: Params, maxDim: Int): Tris {
   val fg = BooleanArray(w * h)
   val ht = FloatArray(w * h)
 
+  fun rawAt(i: Int, j: Int): Int {
+    val x = (i - 1).coerceIn(0, iw - 1); val y = (j - 1).coerceIn(0, ih - 1)
+    return px[y * iw + x]
+  }
+  fun colAt(i: Int, j: Int): Int {
+    val q = rawAt(i, j)
+    return if (Color.alpha(q) < 128) 0xFFB0B0B0.toInt() else (q or (0xFF shl 24))
+  }
+
   if (p.mode == 2) {
     for (y in 0 until ih) for (x in 0 until iw) {
-      val q = px[y * iw + x]
-      val l = (0.299f * Color.red(q) + 0.587f * Color.green(q) + 0.114f * Color.blue(q)) / 255f
-      val al = Color.alpha(q) / 255f
-      val lum = l * al + (1f - al)
+      val lum = lumOf(px[y * iw + x])
       val i = (y + 1) * w + x + 1
       ht[i] = if (p.invert) lum else 1f - lum
       fg[i] = true
@@ -158,6 +176,29 @@ fun buildMesh(src: Bitmap, p: Params, maxDim: Int): Tris {
         ht[i] = p.thickness * sqrt(max(0f, 1f - u * u))
       }
       repeat(p.smooth) { blur(ht, w, h, fg) }
+
+      if (p.detail > 0f || p.edge > 0f) {
+        val lum = FloatArray(w * h)
+        var sum = 0f; var cnt = 0
+        for (y in 0 until h) for (x in 0 until w) {
+          val i = y * w + x
+          lum[i] = lumOf(rawAt(x, y))
+          if (fg[i]) { sum += lum[i]; cnt++ }
+        }
+        val mean = if (cnt > 0) sum / cnt else 0.5f
+        val dk = FloatArray(w * h) { i -> if (fg[i]) ((mean - lum[i] - 0.08f) / 0.35f).coerceIn(0f, 1f) else 0f }
+        val eg = FloatArray(w * h)
+        for (y in 1 until h - 1) for (x in 1 until w - 1) {
+          val i = y * w + x
+          if (!(fg[i] && fg[i - 1] && fg[i + 1] && fg[i - w] && fg[i + w])) continue
+          val gx = lum[i + 1] - lum[i - 1]; val gy = lum[i + w] - lum[i - w]
+          eg[i] = (sqrt(gx * gx + gy * gy) * 4f).coerceIn(0f, 1f)
+        }
+        blur(dk, w, h, fg); blur(eg, w, h, fg)
+        for (i in 0 until w * h) if (fg[i] && ht[i] > 0.4f) {
+          ht[i] = max(0.4f, ht[i] - p.detail * dk[i] - p.edge * eg[i])
+        }
+      }
     }
   }
 
@@ -168,6 +209,7 @@ fun buildMesh(src: Bitmap, p: Params, maxDim: Int): Tris {
       val h00 = ht[j * w + i]; val h10 = ht[j * w + i + 1]
       val h01 = ht[(j + 1) * w + i]; val h11 = ht[(j + 1) * w + i + 1]
       if (h00 + h10 + h01 + h11 <= 0f) continue
+      t.cur = colAt(i, j)
       val x0 = gx(i); val x1 = gx(i + 1); val yh = gy(j); val yl = gy(j + 1)
       if (h01 + h11 + h10 > 0f) {
         t.t(x0, yl, h01, x1, yl, h11, x1, yh, h10)
@@ -182,6 +224,7 @@ fun buildMesh(src: Bitmap, p: Params, maxDim: Int): Tris {
     fun nh(i: Int, j: Int) = if (i in 0 until w && j in 0 until h) ht[j * w + i] else 0f
     for (j in 0 until h) for (i in 0 until w) {
       val z = ht[j * w + i]; if (z <= 0f) continue
+      t.cur = colAt(i, j)
       val x = i * c; val y = (h - 1 - j) * c; val X = x + c; val Y = y + c
       t.q(x, y, z, X, y, z, X, Y, z, x, Y, z)
       t.q(x, Y, 0f, X, Y, 0f, X, y, 0f, x, y, 0f)

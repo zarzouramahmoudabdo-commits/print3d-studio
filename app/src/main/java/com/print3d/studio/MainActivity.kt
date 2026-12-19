@@ -44,11 +44,11 @@ fun loadBmp(ctx: Context, u: Uri): Bitmap? = runCatching {
   val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
   ctx.contentResolver.openInputStream(u)!!.use { BitmapFactory.decodeStream(it, null, o) }
   var s = 1
-  while (max(o.outWidth, o.outHeight) / s > 1024) s *= 2
+  while (max(o.outWidth, o.outHeight) / s > 1400) s *= 2
   val b = ctx.contentResolver.openInputStream(u)!!.use {
     BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s })
   }!!
-  val k = 600f / max(b.width, b.height)
+  val k = 900f / max(b.width, b.height)
   if (k < 1f) Bitmap.createScaledBitmap(b, (b.width * k).toInt(), (b.height * k).toInt(), true) else b
 }.getOrNull()
 
@@ -63,6 +63,7 @@ fun Sl(label: String, v: Float, r: ClosedFloatingPointRange<Float>, on: (Float) 
 class Geo(t: Tris) {
   val nt = t.n / 9
   val a = t.a
+  val tc = t.c
   var cx = 0f; var cy = 0f; var cz = 0f
   var r = 1f
   var dx = 0f; var dy = 0f; var dz = 0f
@@ -96,7 +97,7 @@ class Geo(t: Tris) {
 }
 
 @Composable
-fun Preview(geo: Geo, mod: Modifier) {
+fun Preview(geo: Geo, useColor: Boolean, mod: Modifier) {
   var spin by remember { mutableFloatStateOf(0.6f) }
   var tilt by remember { mutableFloatStateOf(0.75f) }
   var zoom by remember { mutableFloatStateOf(1f) }
@@ -135,9 +136,11 @@ fun Preview(geo: Geo, mod: Modifier) {
       val vu = nz * ct + ny1 * st
       val vc = -ny1 * ct + nz * st
       val lam = max(0f, nx1 * -0.35f + vu * 0.5f + vc * 0.79f)
-      val li = 0.28f + 0.72f * lam
+      val li = 0.3f + 0.75f * lam
+      val bc = if (useColor) geo.tc[q] else 0xFFFAC346.toInt()
+      val rr = (bc shr 16) and 255; val gg = (bc shr 8) and 255; val bl = bc and 255
       val col = android.graphics.Color.rgb(
-        min(255, (250 * li).toInt()), min(255, (195 * li).toInt()), min(255, (70 * li).toInt()))
+        min(255, (rr * li).toInt()), min(255, (gg * li).toInt()), min(255, (bl * li).toInt()))
       for (e in 0 until 3) {
         val o = q * 9 + e * 3
         val x = a[o] - geo.cx; val y = a[o + 1] - geo.cy; val z = a[o + 2] - geo.cz
@@ -165,6 +168,7 @@ fun App() {
   var update by remember { mutableStateOf<Updater.Info?>(null) }
   var prog by remember { mutableStateOf(-1f) }
   var fmt by remember { mutableStateOf("stl") }
+  var useColor by remember { mutableStateOf(true) }
 
   val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
     if (u != null) bmp = loadBmp(ctx, u)
@@ -172,7 +176,7 @@ fun App() {
   val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { u ->
     val b = bmp
     if (u != null && b != null) scope.launch(Dispatchers.Default) {
-      val mm = buildMesh(b, p, 220)
+      val mm = buildMesh(b, p, 260)
       val d = if (fmt == "stl") mm.stl() else mm.threeMf()
       ctx.contentResolver.openOutputStream(u)?.use { it.write(d) }
       withContext(Dispatchers.Main) { toast(ctx, "تم الحفظ ✅") }
@@ -202,11 +206,11 @@ fun App() {
       verticalArrangement = Arrangement.spacedBy(10.dp)) {
       if (prog >= 0f) LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
       Button(onClick = { pick.launch("image/*") }, Modifier.fillMaxWidth()) { Text("📷 اختر صورة") }
-      val m = remember(bmp, p) { bmp?.let { buildMesh(it, p, 72) } }
+      val m = remember(bmp, p) { bmp?.let { buildMesh(it, p, 100) } }
       val g = remember(m) { if (m != null && m.n >= 9) Geo(m) else null }
       if (bmp != null) {
         if (g != null) {
-          Preview(g, Modifier.fillMaxWidth().height(360.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111418)))
+          Preview(g, useColor, Modifier.fillMaxWidth().height(380.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111418)))
           Text("المقاس: ${"%.0f".format(g.dx)} × ${"%.0f".format(g.dy)} × ${"%.0f".format(g.dz)} مم  •  لف بإصبع، كبّر بإصبعين")
         } else {
           Text("مفيش شكل واضح. جرّب تغيّر حساسية الخلفية أو تضغط عكس.")
@@ -220,6 +224,8 @@ fun App() {
         Sl(when (p.mode) { 0 -> "ارتفاع التجسيم (مم)"; 1 -> "السمك (مم)"; else -> "سمك القاعدة (مم)" },
           p.thickness, 0.6f..40f) { p = p.copy(thickness = it) }
         if (p.mode == 0) Sl("الاستدارة", p.round, 0.1f..1f) { p = p.copy(round = it) }
+        if (p.mode == 0) Sl("تفاصيل اللون (غور العين والمنقار)", p.detail, 0f..5f) { p = p.copy(detail = it) }
+        if (p.mode == 0) Sl("خطوط التفاصيل (حدود الجناح)", p.edge, 0f..4f) { p = p.copy(edge = it) }
         if (p.mode == 2) Sl("عمق التفاصيل (مم)", p.relief, 0.5f..8f) { p = p.copy(relief = it) }
         if (p.mode != 1) Sl("تنعيم", p.smooth.toFloat(), 0f..5f) { p = p.copy(smooth = it.roundToInt()) }
         if (p.mode != 2) Sl("حساسية الخلفية", p.tol, 0.02f..0.6f) { p = p.copy(tol = it) }
@@ -228,6 +234,7 @@ fun App() {
           if (p.mode != 2) FilterChip(p.fill, { p = p.copy(fill = !p.fill) }, { Text("ملء الفجوات") })
           OutlinedButton(onClick = { p = p.copy(rot = (p.rot + 1) % 4) }) { Text("🔄 تدوير") }
         }
+        FilterChip(useColor, { useColor = !useColor }, { Text("🎨 ألوان الصورة في المعاينة") })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Button(onClick = { fmt = "stl"; save.launch("model.stl") }, Modifier.weight(1f)) { Text("تصدير STL") }
           Button(onClick = { fmt = "3mf"; save.launch("model.3mf") }, Modifier.weight(1f)) { Text("تصدير 3MF") }
